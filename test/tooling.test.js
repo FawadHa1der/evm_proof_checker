@@ -166,3 +166,67 @@ test('unknown packed universe-level tags reject before recursive checking', asyn
     }
   }
 });
+
+test('unknown packed expr tags reject before checking', async () => {
+  const checker = await makeChecker();
+  const base = encodeForChain(parseNdjson(fs.readFileSync(path.join(__dirname, '../tests/good/050_struct.ndjson'), 'utf8')));
+  for (const tag of [11n, 255n]) {
+    const exprTab = [...base.exprTab];
+    exprTab[0] = tag << 248n;
+    const cd = checker.iface.encodeFunctionData('check', [
+      base.nameTab, base.nameStrs, base.levelTab, exprTab, base.pool, base.declTab,
+    ]);
+    const raw = await callContract(checker.vm, checker.kernelAddr, cd, 1000000n);
+    assert.equal(raw.execResult.exceptionError, undefined, `expr tag ${tag}`);
+    const [verdict, , reason] = checker.iface.decodeFunctionResult('check', raw.execResult.returnValue);
+    assert.equal(verdict, 1n, `expr tag ${tag}`);
+    assert.equal(reason, 29n);
+  }
+});
+
+test('delta-unfolded string literal matches constructor form and rejects polymorphic Nat', async () => {
+  const checker = await makeChecker();
+  const lines = fs
+    .readFileSync(path.join(__dirname, '../tests/good/078_stringLit.ndjson'), 'utf8')
+    .trim()
+    .split('\n');
+  const withoutLast = lines.slice(0, -1);
+  const deltaLines = [
+    ...withoutLast,
+    '{"in":16,"str":{"pre":0,"str":"sAlias"}}',
+    '{"ie":74,"const":{"name":16,"us":[]}}',
+    '{"ie":75,"app":{"fn":54,"arg":74}}',
+    '{"def":{"name":16,"levelParams":[],"type":50,"value":71,"hints":{"regular":1},"safety":"safe","all":[16]}}',
+    '{"def":{"name":15,"levelParams":[],"type":75,"value":73,"hints":{"regular":1},"safety":"safe","all":[15]}}',
+  ];
+  const strEnc = encodeForChain(parseNdjson(deltaLines.join('\n')));
+  const strCd = checker.iface.encodeFunctionData('check', [
+    strEnc.nameTab, strEnc.nameStrs, strEnc.levelTab, strEnc.exprTab, strEnc.pool, strEnc.declTab,
+  ]);
+  const strRaw = await callContract(checker.vm, checker.kernelAddr, strCd, 5000000n);
+  assert.equal(strRaw.execResult.exceptionError, undefined);
+  const [strVerdict, strDecl, strReason] = checker.iface.decodeFunctionResult('check', strRaw.execResult.returnValue);
+  assert.equal(strVerdict, 0n, `expected accept, got verdict=${strVerdict} decl=${strDecl} reason=${strReason}`);
+
+  const natPolyEnc = encodeForChain(parseNdjson([
+    '{"meta":{"exporter":{"name":"test","version":"3.1.0"},"format":{"version":"3.1.0"}}}',
+    '{"in":1,"str":{"pre":0,"str":"Nat"}}',
+    '{"in":2,"str":{"pre":0,"str":"u"}}',
+    '{"in":3,"str":{"pre":0,"str":"bad"}}',
+    '{"il":1,"param":2}',
+    '{"ie":0,"sort":1}',
+    '{"ie":1,"sort":0}',
+    '{"ie":2,"const":{"name":1,"us":[1]}}',
+    '{"ie":3,"natVal":"0"}',
+    '{"axiom":{"name":1,"levelParams":[2],"type":0,"isUnsafe":false}}',
+    '{"def":{"all":[3],"hints":"opaque","levelParams":[2],"name":3,"safety":"safe","type":2,"value":3}}',
+  ].join('\n')));
+  const cd = checker.iface.encodeFunctionData('check', [
+    natPolyEnc.nameTab, natPolyEnc.nameStrs, natPolyEnc.levelTab, natPolyEnc.exprTab, natPolyEnc.pool, natPolyEnc.declTab,
+  ]);
+  const raw = await callContract(checker.vm, checker.kernelAddr, cd, 1000000n);
+  assert.equal(raw.execResult.exceptionError, undefined);
+  const [verdict, , reason] = checker.iface.decodeFunctionResult('check', raw.execResult.returnValue);
+  assert.equal(verdict, 1n);
+  assert.equal(reason, 4n);
+});
