@@ -437,6 +437,8 @@ contract LeanKernel {
                 bad = _a(m, i) >= i || _b(m, i) >= i || _c(m, i) >= i;
             } else if (t == E_PROJ) {
                 bad = _c(m, i) >= i || _a(m, i) >= nNm;
+            } else if (t > E_UNSUP) {
+                bad = true;
             } else if (t == E_NAT) {
                 // pool window: [limbCount, limbs...]
                 uint256 p = _a(m, i);
@@ -1268,10 +1270,23 @@ contract LeanKernel {
         return true;
     }
 
+    function _hasDeclWithArity(M memory m, uint256 nameIdx, uint256 lpLen)
+        internal
+        pure
+        returns (bool exists, bool arityOk)
+    {
+        if (nameIdx == 0) return (false, false);
+        uint256 slot = _envLookup(m, nameIdx);
+        if (slot == 0) return (false, false);
+        return (true, _dLpLen(m.envDecl0[slot - 1]) == lpLen);
+    }
+
     /// natlit(n) -> Nat.zero | Nat.succ (natlit (n-1)); false if Nat ctors unknown.
     function _expandNat(M memory m, uint256 e) internal pure returns (uint256, bool) {
-        if (m.natZeroIdx == 0 || m.natSuccIdx == 0) {
-            _setFail(m, V_DECLINE, R_UNSUPPORTED);
+        (bool zOk, bool zArity) = _hasDeclWithArity(m, m.natZeroIdx, 0);
+        (bool sOk, bool sArity) = _hasDeclWithArity(m, m.natSuccIdx, 0);
+        if (!zOk || !zArity || !sOk || !sArity) {
+            _setFail(m, zOk && sOk ? V_REJECT : V_DECLINE, zOk && sOk ? R_CONST_LEVELS : R_UNSUPPORTED);
             return (e, false);
         }
         if (_natIsZero(m, e)) {
@@ -1342,7 +1357,8 @@ contract LeanKernel {
 
     function _boolLit(M memory m, bool b) internal pure returns (uint256, bool) {
         uint256 idx = b ? m.boolTrueIdx : m.boolFalseIdx;
-        if (idx == 0 || _envLookup(m, idx) == 0) return (0, false);
+        (bool ok, bool arityOk) = _hasDeclWithArity(m, idx, 0);
+        if (!ok || !arityOk) return (0, false);
         return (_pushEx(m, _mkE(E_CONST, idx, 0, 0)), true);
     }
 
@@ -1658,11 +1674,17 @@ contract LeanKernel {
         // back would accept a literal/constructor equation that the Lean which
         // produced the export would reject on an unknown constant.
         uint256 wrapIdx = m.stringOfListIdx;
-        if (
-            wrapIdx == 0 || m.listNilIdx == 0 || m.listConsIdx == 0 || m.charIdx == 0
-                || m.charOfNatIdx == 0
-        ) {
+        (bool wOk, bool wArity) = _hasDeclWithArity(m, wrapIdx, 0);
+        (bool lnOk, bool lnArity) = _hasDeclWithArity(m, m.listNilIdx, 1);
+        (bool lcOk, bool lcArity) = _hasDeclWithArity(m, m.listConsIdx, 1);
+        (bool chOk, bool chArity) = _hasDeclWithArity(m, m.charIdx, 0);
+        (bool coOk, bool coArity) = _hasDeclWithArity(m, m.charOfNatIdx, 0);
+        if (!wOk || !lnOk || !lcOk || !chOk || !coOk) {
             _setFail(m, V_DECLINE, R_UNSUPPORTED);
+            return (e, false);
+        }
+        if (!wArity || !lnArity || !lcArity || !chArity || !coArity) {
+            _setFail(m, V_REJECT, R_CONST_LEVELS);
             return (e, false);
         }
         uint256 p = _a(m, e);
@@ -2016,6 +2038,55 @@ contract LeanKernel {
         return r;
     }
 
+    function _defEqLit(M memory m, uint256 a, uint256 b, uint256 ta, uint256 tb, bool afterDelta)
+        internal
+        pure
+        returns (bool handled, bool eq)
+    {
+        if (ta == E_NAT || tb == E_NAT) {
+            if (ta == E_NAT && tb == E_NAT) return (true, _natEq(m, a, b));
+            uint256 lit = ta == E_NAT ? a : b;
+            uint256 oth = ta == E_NAT ? b : a;
+            uint256 to = _tag(m, oth);
+            if (to == E_APP || to == E_CONST) {
+                bool expand = afterDelta;
+                if (!expand) {
+                    (uint256 h,) = _spineHead(m, oth);
+                    if (_tag(m, h) == E_CONST) {
+                        uint256 nm = _a(m, h);
+                        expand = nm != 0 && (nm == m.natZeroIdx || nm == m.natSuccIdx);
+                    }
+                }
+                if (expand) {
+                    (uint256 ex, bool ok) = _expandNat(m, lit);
+                    if (!ok) return (true, false);
+                    return (true, _isDefEq(m, ex, oth));
+                }
+            }
+        }
+        if (ta == E_STRL || tb == E_STRL) {
+            if (ta == E_STRL && tb == E_STRL) return (true, _strEq(m, a, b));
+            uint256 slit = ta == E_STRL ? a : b;
+            uint256 soth = ta == E_STRL ? b : a;
+            uint256 sto = _tag(m, soth);
+            if (sto == E_APP || sto == E_CONST) {
+                bool expand = afterDelta;
+                if (!expand) {
+                    (uint256 sh,) = _spineHead(m, soth);
+                    expand = _tag(m, sh) == E_CONST && m.stringOfListIdx != 0 && _a(m, sh) == m.stringOfListIdx;
+                }
+                if (expand) {
+                    (uint256 sx, bool sok) = _expandString(m, slit);
+                    if (!sok) return (true, false);
+                    return (true, _isDefEq(m, sx, soth));
+                }
+                return (false, false);
+            }
+            return (afterDelta, false);
+        }
+        return (false, false);
+    }
+
     function _isDefEqCore(M memory m, uint256 a, uint256 b) internal pure returns (bool) {
         if (_exactEq(m, a, b)) return true;
         a = _whnfCore(m, a);
@@ -2061,32 +2132,10 @@ contract LeanKernel {
         uint256 ta = _tag(m, a);
         uint256 tb = _tag(m, b);
 
-        // literals
-        if (ta == E_NAT || tb == E_NAT) {
-            if (ta == E_NAT && tb == E_NAT) return _natEq(m, a, b);
-            // expand the literal side one constructor step and retry
-            uint256 lit = ta == E_NAT ? a : b;
-            uint256 oth = ta == E_NAT ? b : a;
-            uint256 to = _tag(m, oth);
-            if (to == E_APP || to == E_CONST) {
-                (uint256 ex, bool ok) = _expandNat(m, lit);
-                if (!ok) return false;
-                return _isDefEq(m, ex, oth);
-            }
-        }
-        if (ta == E_STRL || tb == E_STRL) {
-            if (ta == E_STRL && tb == E_STRL) return _strEq(m, a, b);
-            // literal vs constructor form: expand the literal (Lean's
-            // string_lit_to_constructor) and retry.
-            uint256 slit = ta == E_STRL ? a : b;
-            uint256 soth = ta == E_STRL ? b : a;
-            uint256 sto = _tag(m, soth);
-            if (sto == E_APP || sto == E_CONST) {
-                (uint256 sx, bool sok) = _expandString(m, slit);
-                if (!sok) return false;
-                return _isDefEq(m, sx, soth);
-            }
-            return false;
+        // literals (only expand against constructor heads pre-delta so definitions unfold first)
+        {
+            (bool litHandled, bool litEq) = _defEqLit(m, a, b, ta, tb, false);
+            if (litHandled) return litEq;
         }
 
         if (ta == E_SORT && tb == E_SORT) return _lvlEq(m, _a(m, a), _a(m, b));
@@ -2114,17 +2163,10 @@ contract LeanKernel {
         tb = _tag(m, b);
 
         // literals can surface after delta unfolding (e.g. a definition
-        // reducing to a Nat literal compared against constructor form)
-        if (ta == E_NAT || tb == E_NAT) {
-            if (ta == E_NAT && tb == E_NAT) return _natEq(m, a, b);
-            uint256 lit2 = ta == E_NAT ? a : b;
-            uint256 oth2 = ta == E_NAT ? b : a;
-            uint256 to2 = _tag(m, oth2);
-            if (to2 == E_APP || to2 == E_CONST) {
-                (uint256 ex2, bool ok2) = _expandNat(m, lit2);
-                if (!ok2) return false;
-                return _isDefEq(m, ex2, oth2);
-            }
+        // reducing to a Nat or String literal compared against constructor form)
+        {
+            (bool litHandled2, bool litEq2) = _defEqLit(m, a, b, ta, tb, true);
+            if (litHandled2) return litEq2;
         }
 
         if (ta == E_SORT && tb == E_SORT) return _lvlEq(m, _a(m, a), _a(m, b));
@@ -2478,16 +2520,18 @@ contract LeanKernel {
         if (t == E_LET) return _inferLet(m, e);
 
         if (t == E_NAT) {
-            if (m.natIdx == 0 || _envLookup(m, m.natIdx) == 0) {
-                _setFail(m, V_DECLINE, R_UNSUPPORTED);
+            (bool ok, bool arityOk) = _hasDeclWithArity(m, m.natIdx, 0);
+            if (!ok || !arityOk) {
+                _setFail(m, ok ? V_REJECT : V_DECLINE, ok ? R_CONST_LEVELS : R_UNSUPPORTED);
                 return NONE;
             }
             return _pushEx(m, _mkE(E_CONST, m.natIdx, 0, 0));
         }
 
         if (t == E_STRL) {
-            if (m.stringIdx == 0 || _envLookup(m, m.stringIdx) == 0) {
-                _setFail(m, V_DECLINE, R_UNSUPPORTED);
+            (bool ok, bool arityOk) = _hasDeclWithArity(m, m.stringIdx, 0);
+            if (!ok || !arityOk) {
+                _setFail(m, ok ? V_REJECT : V_DECLINE, ok ? R_CONST_LEVELS : R_UNSUPPORTED);
                 return NONE;
             }
             return _pushEx(m, _mkE(E_CONST, m.stringIdx, 0, 0));
