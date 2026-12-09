@@ -230,3 +230,78 @@ test('delta-unfolded string literal matches constructor form and rejects polymor
   assert.equal(verdict, 1n);
   assert.equal(reason, 4n);
 });
+
+test('delta aliases to long strings and large nats unify without pre-delta expansion', async () => {
+  const checker = await makeChecker();
+  const longStr = 'x'.repeat(600);
+  const eqEnc = encodeForChain(parseNdjson([
+    '{"meta":{"exporter":{"name":"test","version":"3.1.0"},"format":{"version":"3.1.0"}}}',
+    '{"in":1,"str":{"pre":0,"str":"String"}}',
+    '{"in":2,"str":{"pre":0,"str":"Nat"}}',
+    '{"in":3,"str":{"pre":0,"str":"Eq"}}',
+    '{"in":4,"str":{"pre":3,"str":"refl"}}',
+    '{"in":5,"str":{"pre":0,"str":"sAlias"}}',
+    '{"in":6,"str":{"pre":0,"str":"nAlias"}}',
+    '{"in":7,"str":{"pre":0,"str":"ok"}}',
+    '{"in":8,"str":{"pre":0,"str":"u"}}',
+    '{"in":9,"str":{"pre":0,"str":"A"}}',
+    '{"in":10,"str":{"pre":0,"str":"a"}}',
+    '{"in":11,"str":{"pre":0,"str":"b"}}',
+    '{"il":1,"param":8}',
+    '{"il":2,"succ":0}',
+    '{"ie":0,"sort":0}',
+    '{"ie":1,"sort":2}',
+    '{"ie":2,"sort":1}',
+    '{"ie":3,"const":{"name":1,"us":[]}}',
+    '{"ie":4,"const":{"name":2,"us":[]}}',
+    '{"ie":5,"bvar":0}',
+    '{"ie":6,"bvar":1}',
+    '{"ie":7,"forallE":{"binderInfo":"default","body":0,"name":11,"type":6}}',
+    '{"ie":8,"forallE":{"binderInfo":"default","body":7,"name":10,"type":5}}',
+    '{"ie":9,"forallE":{"binderInfo":"implicit","body":8,"name":9,"type":2}}',
+    '{"ie":10,"const":{"name":3,"us":[1]}}',
+    '{"ie":11,"app":{"fn":10,"arg":6}}',
+    '{"ie":12,"app":{"fn":11,"arg":5}}',
+    '{"ie":13,"app":{"fn":12,"arg":5}}',
+    '{"ie":14,"forallE":{"binderInfo":"default","body":13,"name":10,"type":5}}',
+    '{"ie":15,"forallE":{"binderInfo":"implicit","body":14,"name":9,"type":2}}',
+    `{"ie":16,"strVal":${JSON.stringify(longStr)}}`,
+    '{"ie":17,"const":{"name":5,"us":[]}}',
+    '{"ie":18,"app":{"fn":10,"arg":3}}',
+    '{"ie":19,"app":{"fn":18,"arg":16}}',
+    '{"ie":20,"app":{"fn":19,"arg":17}}',
+    '{"ie":21,"const":{"name":4,"us":[2]}}',
+    '{"ie":22,"app":{"fn":21,"arg":3}}',
+    '{"ie":23,"app":{"fn":22,"arg":16}}',
+    '{"ie":24,"natVal":"1000000"}',
+    '{"ie":25,"const":{"name":6,"us":[]}}',
+    '{"ie":26,"app":{"fn":10,"arg":4}}',
+    '{"ie":27,"app":{"fn":26,"arg":24}}',
+    '{"ie":28,"app":{"fn":27,"arg":25}}',
+    '{"ie":29,"app":{"fn":21,"arg":4}}',
+    '{"ie":30,"app":{"fn":29,"arg":24}}',
+    '{"ie":31,"const":{"name":3,"us":[2]}}',
+    '{"ie":32,"app":{"fn":31,"arg":3}}',
+    '{"ie":33,"app":{"fn":32,"arg":16}}',
+    '{"ie":34,"app":{"fn":33,"arg":17}}',
+    '{"ie":35,"app":{"fn":31,"arg":4}}',
+    '{"ie":36,"app":{"fn":35,"arg":24}}',
+    '{"ie":37,"app":{"fn":36,"arg":25}}',
+    '{"in":12,"str":{"pre":0,"str":"okNat"}}',
+    '{"axiom":{"name":1,"levelParams":[],"type":1,"isUnsafe":false}}',
+    '{"axiom":{"name":2,"levelParams":[],"type":1,"isUnsafe":false}}',
+    '{"axiom":{"name":3,"levelParams":[8],"type":9,"isUnsafe":false}}',
+    '{"axiom":{"name":4,"levelParams":[8],"type":15,"isUnsafe":false}}',
+    '{"def":{"all":[5],"hints":{"regular":1},"levelParams":[],"name":5,"safety":"safe","type":3,"value":16}}',
+    '{"def":{"all":[6],"hints":{"regular":1},"levelParams":[],"name":6,"safety":"safe","type":4,"value":24}}',
+    '{"thm":{"all":[7],"levelParams":[],"name":7,"type":34,"value":23}}',
+    '{"thm":{"all":[12],"levelParams":[],"name":12,"type":37,"value":30}}',
+  ].join('\n')));
+  const cd = checker.iface.encodeFunctionData('check', [
+    eqEnc.nameTab, eqEnc.nameStrs, eqEnc.levelTab, eqEnc.exprTab, eqEnc.pool, eqEnc.declTab,
+  ]);
+  const raw = await callContract(checker.vm, checker.kernelAddr, cd, 5000000n);
+  assert.equal(raw.execResult.exceptionError, undefined);
+  const [verdict, decl, reason] = checker.iface.decodeFunctionResult('check', raw.execResult.returnValue);
+  assert.equal(verdict, 0n, `expected accept, got verdict=${verdict} decl=${decl} reason=${reason}`);
+});

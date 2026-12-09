@@ -2038,7 +2038,7 @@ contract LeanKernel {
         return r;
     }
 
-    function _defEqLit(M memory m, uint256 a, uint256 b, uint256 ta, uint256 tb)
+    function _defEqLit(M memory m, uint256 a, uint256 b, uint256 ta, uint256 tb, bool afterDelta)
         internal
         pure
         returns (bool handled, bool eq)
@@ -2049,9 +2049,19 @@ contract LeanKernel {
             uint256 oth = ta == E_NAT ? b : a;
             uint256 to = _tag(m, oth);
             if (to == E_APP || to == E_CONST) {
-                (uint256 ex, bool ok) = _expandNat(m, lit);
-                if (!ok) return (true, false);
-                return (true, _isDefEq(m, ex, oth));
+                bool expand = afterDelta;
+                if (!expand) {
+                    (uint256 h,) = _spineHead(m, oth);
+                    if (_tag(m, h) == E_CONST) {
+                        uint256 nm = _a(m, h);
+                        expand = nm != 0 && (nm == m.natZeroIdx || nm == m.natSuccIdx);
+                    }
+                }
+                if (expand) {
+                    (uint256 ex, bool ok) = _expandNat(m, lit);
+                    if (!ok) return (true, false);
+                    return (true, _isDefEq(m, ex, oth));
+                }
             }
         }
         if (ta == E_STRL || tb == E_STRL) {
@@ -2060,11 +2070,19 @@ contract LeanKernel {
             uint256 soth = ta == E_STRL ? b : a;
             uint256 sto = _tag(m, soth);
             if (sto == E_APP || sto == E_CONST) {
-                (uint256 sx, bool sok) = _expandString(m, slit);
-                if (!sok) return (true, false);
-                return (true, _isDefEq(m, sx, soth));
+                bool expand = afterDelta;
+                if (!expand) {
+                    (uint256 sh,) = _spineHead(m, soth);
+                    expand = _tag(m, sh) == E_CONST && m.stringOfListIdx != 0 && _a(m, sh) == m.stringOfListIdx;
+                }
+                if (expand) {
+                    (uint256 sx, bool sok) = _expandString(m, slit);
+                    if (!sok) return (true, false);
+                    return (true, _isDefEq(m, sx, soth));
+                }
+                return (false, false);
             }
-            return (true, false);
+            return (afterDelta, false);
         }
         return (false, false);
     }
@@ -2114,9 +2132,9 @@ contract LeanKernel {
         uint256 ta = _tag(m, a);
         uint256 tb = _tag(m, b);
 
-        // literals
+        // literals (only expand against constructor heads pre-delta so definitions unfold first)
         {
-            (bool litHandled, bool litEq) = _defEqLit(m, a, b, ta, tb);
+            (bool litHandled, bool litEq) = _defEqLit(m, a, b, ta, tb, false);
             if (litHandled) return litEq;
         }
 
@@ -2147,7 +2165,7 @@ contract LeanKernel {
         // literals can surface after delta unfolding (e.g. a definition
         // reducing to a Nat or String literal compared against constructor form)
         {
-            (bool litHandled2, bool litEq2) = _defEqLit(m, a, b, ta, tb);
+            (bool litHandled2, bool litEq2) = _defEqLit(m, a, b, ta, tb, true);
             if (litHandled2) return litEq2;
         }
 
